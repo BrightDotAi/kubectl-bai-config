@@ -136,9 +136,15 @@ a failed run**.
 
 Re-running the job is safe. It finds the tag release-drafter already put on that commit and
 rebuilds the same version instead of drafting the next one, replacing the release assets and
-force-updating the artifact ref. The one case it refuses is a version whose manifest PR has
-already merged: a rebuild produces archives with new checksums, which would no longer match the
-manifest `main` serves, so ship a new version instead.
+force-updating the artifact ref. It refuses in two cases:
+
+- the version's manifest PR has already merged. A rebuild produces archives with new checksums,
+  which would no longer match the manifest `main` serves, so ship a new version instead.
+- the commit is behind the newest release. Building it would either reopen a manifest PR that
+  downgrades the index, or ship older code under a new version number.
+
+Each release is tagged on the commit its run was triggered by, and runs are serialized, so two
+merges in quick succession get one release each.
 
 `main` is PR-only under the org's SOC2 ruleset, which is why step 3 is a merge and not an
 automatic push.
