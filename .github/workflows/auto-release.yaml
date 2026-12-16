@@ -21,21 +21,50 @@ jobs:
             --jq '[.[].labels[].name] | join(",")')
           echo "labels=${labels}" >> "$GITHUB_OUTPUT"
 
+      # A re-run must rebuild the version this commit already has: release-drafter would mint the next one.
+      - name: Find release tag already on this commit
+        id: existing-tag
+        env:
+          GH_TOKEN: ${{ secrets.PAT_ORG_ADMIN_REPO_ALL }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/${GITHUB_REPOSITORY}/tags" --paginate \
+            --jq ".[] | select(.commit.sha == \"${GITHUB_SHA}\") | .name" | sort -V | tail -n 1)"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
       # Publish Release
       - uses: release-drafter/release-drafter@v7
         id: release-drafter
+        if: steps.existing-tag.outputs.tag == ''
         with:
+          # v7 authenticates with this input only: a GITHUB_TOKEN env var is ignored
+          token: ${{ secrets.PAT_ORG_ADMIN_REPO_ALL }}
           publish: ${{ !contains(steps.get-merged-pull-request.outputs.labels, 'no-release') }}
           prerelease: false
           config-name: auto-release.yml
+
+      - name: Resolve release tag
         env:
-          GITHUB_TOKEN: ${{ secrets.PAT_ORG_ADMIN_REPO_ALL }}
+          RESOLVED_TAG: ${{ steps.existing-tag.outputs.tag || steps.release-drafter.outputs.tag_name }}
+        run: echo "TAG=${RESOLVED_TAG}" >> "$GITHUB_ENV"
 
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.PAT_ORG_ADMIN_REPO_ALL }}
+
+      # A rebuild changes the archive checksums, which would break the manifest main already serves.
+      - name: Refuse to rebuild a version the index already serves
+        run: |
+          set -euo pipefail
+          manifest="$(git show origin/main:plugins/bai-config.yaml)"
+          case "${manifest}" in
+            *"/refs/artifacts/${TAG//./-}/"*)
+              echo "::error::${TAG} is already served by plugins/bai-config.yaml on main; ship a new version instead of rebuilding it"
+              exit 1
+              ;;
+          esac
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -53,8 +82,6 @@ jobs:
       # refs/artifacts/* sits outside refs/heads/*, so no clone or `krew update` ever
       # fetches these archives; a dot in the ref name breaks raw's ref/path split.
       - name: Publish plugin archives to refs/artifacts
-        env:
-          TAG: ${{ steps.release-drafter.outputs.tag_name }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -87,7 +114,6 @@ jobs:
       # actors), so the manifest lands as a PR rather than a push.
       - name: Open krew manifest PR
         env:
-          TAG: ${{ steps.release-drafter.outputs.tag_name }}
           GH_TOKEN: ${{ secrets.PAT_ORG_ADMIN_REPO_ALL }}
         run: |
           set -euo pipefail
@@ -116,10 +142,15 @@ jobs:
           KEEP: 3
         run: |
           set -euo pipefail
+          # main moves only when a manifest PR merges, so the ref it serves can be older than the newest KEEP
+          git fetch origin main
+          live="$(git show origin/main:plugins/bai-config.yaml \
+            | sed -n 's#.*/refs/artifacts/\([^/]*\)/.*#\1#p' | sort -u)"
           git ls-remote origin 'refs/artifacts/*' \
             | sed 's#.*refs/artifacts/##' \
             | sort -V \
-            | awk -v keep="${KEEP}" '{seen[NR]=$0} END {for (i=1; i<=NR-keep; i++) print seen[i]}' \
+            | awk -v keep="${KEEP}" -v live="${live}" \
+                '{seen[NR]=$0} END {for (i=1; i<=NR-keep; i++) if (seen[i] != live) print seen[i]}' \
             | while read -r stale; do
                 echo "pruning refs/artifacts/${stale}"
                 git push origin ":refs/artifacts/${stale}"

@@ -29,6 +29,10 @@ archives:
       - tar.gz
     files: []
 
+release:
+  # a re-run rebuilds the same tag, whose release already holds archives with these names
+  replace_existing_artifacts: true
+
 krews:
   - name: bai-config
     # generate the manifest but never publish it: main is PR-only under the SOC2 ruleset,

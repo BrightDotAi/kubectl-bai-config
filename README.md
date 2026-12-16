@@ -53,7 +53,8 @@ index with a plain `git clone`, which fetches every branch — so archives on a 
 on every user's disk on each `kubectl krew update`. A custom ref namespace is never fetched,
 while `raw.githubusercontent.com` still serves it. Two constraints follow: the ref name must be
 dot-free, or raw cannot tell where the ref ends and the path begins, and only the most recent
-few refs are kept, since deleting one makes its blobs unreachable.
+few refs are kept, since deleting one makes its blobs unreachable. The ref that the manifest on
+`main` points at is never pruned, however old it is.
 
 If the repository is private, generate a fine-grained PAT with read-only `contents` and
 `metadata`, add it to `~/.netrc`, and pass `--enable-netrc`:
@@ -123,7 +124,7 @@ Releases are driven by merging to `main`; there is no tag to push by hand.
    - the archives are pushed to `refs/artifacts/<tag-with-dashes>`
    - every URI in the generated manifest is re-downloaded and its sha256 compared
    - a `chore/krew-manifest-<tag>` PR is opened against `main`
-   - artifact refs are pruned to the most recent three
+   - artifact refs are pruned to the most recent three, plus the one `main` currently serves
 3. **Merge the manifest PR.** This is the moment the new version becomes installable — until
    then the index still points at the previous release.
 4. Users pick it up with `kubectl krew update && kubectl krew upgrade bai-config`.
@@ -131,8 +132,13 @@ Releases are driven by merging to `main`; there is no tag to push by hand.
 The split exists so a half-finished release cannot break installs: the index only moves after
 the archives are proven fetchable. If the workflow fails at any step before the manifest PR,
 `main` is untouched and users stay on the previous version — **do not merge a manifest PR from
-a failed run**. Re-running the job is safe and idempotent; the artifact ref is force-updated,
-so a retry repairs rather than conflicts.
+a failed run**.
+
+Re-running the job is safe. It finds the tag release-drafter already put on that commit and
+rebuilds the same version instead of drafting the next one, replacing the release assets and
+force-updating the artifact ref. The one case it refuses is a version whose manifest PR has
+already merged: a rebuild produces archives with new checksums, which would no longer match the
+manifest `main` serves, so ship a new version instead.
 
 `main` is PR-only under the org's SOC2 ruleset, which is why step 3 is a merge and not an
 automatic push.
